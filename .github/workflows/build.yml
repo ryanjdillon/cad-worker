@@ -8,6 +8,7 @@ on:
       - requirements.lock
       - mcp-proxy.lock
       - cad-entrypoint
+      - cad-skidl/**
       - patches/**
       - .github/workflows/build.yml
   workflow_dispatch:

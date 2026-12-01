@@ -4,6 +4,8 @@
 #   kicad      KiCad 10 via mixelpixx/KiCAD-MCP-Server (SWIG pcbnew backend),
 #              stdio, exposed as Streamable HTTP by mcp-proxy
 #   build123d  build123d-mcp in its own HTTP mode
+#   skidl      cad-skidl (this repo), stdio, served by the kicad pod's
+#              mcp-proxy as a named server at /servers/skidl/mcp
 # kicad-cli, SKiDL, build123d and fastroute are also on PATH for CI jobs that use the image
 # directly.
 #
@@ -40,6 +42,7 @@ RUN gpasswd -d kicad sudo \
       nodejs \
       npm \
       python3-venv \
+      tini \
       libgl1 \
       libegl1 \
       libosmesa6 \
@@ -116,10 +119,14 @@ ENV KICAD_SYMBOL_DIR=/usr/share/kicad/symbols \
     KICAD10_FOOTPRINT_DIR=/usr/share/kicad/footprints \
     KICAD10_3DMODEL_DIR=/usr/share/kicad/3dmodels
 
+# cad-skidl: the MCP server that runs SKiDL scripts (one tool, run_skidl).
+COPY cad-skidl/server.py /opt/cad-skidl/server.py
 COPY cad-entrypoint /usr/local/bin/cad-entrypoint
 
 USER 1012:1012
 WORKDIR /srv/cad
 ENV HOME=/tmp/home
-ENTRYPOINT ["/usr/local/bin/cad-entrypoint"]
+# tini is PID 1 and reaps the processes that agent code leaves behind (a
+# timed-out SKiDL run's children). mcp-proxy as PID 1 would not reap them.
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/cad-entrypoint"]
 CMD ["kicad-cli", "version"]

@@ -7,6 +7,7 @@ Deployment picks one by its args.
 | Server | Command | Transport |
 | --- | --- | --- |
 | KiCad 10 ([KiCAD-MCP-Server](https://github.com/mixelpixx/KiCAD-MCP-Server), SWIG backend) | `mcp-proxy --host 0.0.0.0 --port 9000 --stateless --pass-environment --cwd /srv/cad node /opt/kicad-mcp/dist/index.js` | stdio, served as Streamable HTTP at `/mcp` |
+| cad-skidl (`cad-skidl/server.py`): one tool, `run_skidl`, runs a SKiDL script under `/srv/cad/<product>` | `--named-server skidl 'python /opt/cad-skidl/server.py'` on the kicad server's mcp-proxy | stdio, served as Streamable HTTP at `/servers/skidl/mcp` |
 | [build123d-mcp](https://github.com/pzfreo/build123d-mcp) | `build123d-mcp --transport http --host 0.0.0.0 --port 9000` | Streamable HTTP at `/mcp` |
 
 Also on `PATH` for CI jobs: `kicad-cli`, `python` with `pcbnew`, `build123d`,
@@ -56,6 +57,10 @@ Also on `PATH` for CI jobs: `kicad-cli`, `python` with `pcbnew`, `build123d`,
   Deployment must still set `allowPrivilegeEscalation: false`,
   `readOnlyRootFilesystem: true` and drop all capabilities: the servers execute
   agent-written code.
+- kinet2pcb 1.1.4 (SKiDL's `generate_pcb()`) reads KiCad's footprint table
+  but skips every library in it: it compares the quoted type `"KiCad"` with
+  `kicad`. Pass the libraries directly:
+  `generate_pcb(fp_libs=[os.environ["KICAD10_FOOTPRINT_DIR"]])`.
 - SKiDL writes `<script>.log` and `.erc` files into its working directory at
   import time. Run it from a scratch directory (or the product's build
   directory), not from a read-only path or a directory you want kept clean.
