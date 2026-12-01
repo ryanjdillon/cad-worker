@@ -14,9 +14,11 @@ Also on `PATH` for CI jobs: `kicad-cli`, `python` with `pcbnew`, `build123d` and
 
 ## Versions
 
-- KiCad 10.0.4 (`kicad/kicad:10.0.4-full`, pinned by digest, 3D models included).
-  It matches the `kicad` package of the nixpkgs laconchita's desktop runs, so the
-  GUI and the agents read and write the same file format. Bump both together.
+- KiCad 10.0.8 (`kicad/kicad:10.0.8-full`, pinned by digest, 3D models included).
+  It is the same version as the laconchita desktop. The desktop and this image
+  must be at least as new as the newest product repo, because an older KiCad
+  cannot open a file from a newer one (nix-config `docs/cad/README.md`,
+  "Versions"). Update this image and the desktop together.
 - KiCAD-MCP-Server is cloned by tag and checked against the tag's commit SHA.
 - Every Python package is pinned with hashes: edit `requirements.in` or
   `mcp-proxy.in`, then recompile the locks with the image's own Python:
