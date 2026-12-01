@@ -9,8 +9,8 @@ Deployment picks one by its args.
 | KiCad 10 ([KiCAD-MCP-Server](https://github.com/mixelpixx/KiCAD-MCP-Server), SWIG backend) | `mcp-proxy --host 0.0.0.0 --port 9000 --stateless --pass-environment --cwd /srv/cad node /opt/kicad-mcp/dist/index.js` | stdio, served as Streamable HTTP at `/mcp` |
 | [build123d-mcp](https://github.com/pzfreo/build123d-mcp) | `build123d-mcp --transport http --host 0.0.0.0 --port 9000` | Streamable HTTP at `/mcp` |
 
-Also on `PATH` for CI jobs: `kicad-cli`, `python` with `pcbnew`, `build123d` and
-`skidl`.
+Also on `PATH` for CI jobs: `kicad-cli`, `python` with `pcbnew`, `build123d`,
+`skidl` and `fastroute`.
 
 ## Versions
 
@@ -20,6 +20,15 @@ Also on `PATH` for CI jobs: `kicad-cli`, `python` with `pcbnew`, `build123d` and
   cannot open a file from a newer one (nix-config `docs/cad/README.md`,
   "Versions"). Update this image and the desktop together.
 - KiCAD-MCP-Server is cloned by tag and checked against the tag's commit SHA.
+  `patches/kicad-mcp-freerouting-cmd.patch` adds a `FREEROUTING_CMD` option to
+  its `autoroute` and `check_freerouting` tools. The image sets it to
+  `fastroute`, so the tools need no Java. Remove the patch when the server has
+  the option upstream. When you move the tag, apply the patch again and run the
+  server's `tests/test_freerouting.py`.
+- [fastroute](https://github.com/parisxmas/fastroute) 0.1.14, a Rust port of
+  Freerouting with the same command line. The release tarball is pinned by the
+  SHA256 in the release's `SHA256SUMS.txt`. Keep the same version as the skrap
+  dev shell.
 - Every Python package is pinned with hashes: edit `requirements.in` or
   `mcp-proxy.in`, then recompile the locks with the image's own Python:
 

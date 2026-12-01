@@ -4,7 +4,7 @@
 #   kicad      KiCad 10 via mixelpixx/KiCAD-MCP-Server (SWIG pcbnew backend),
 #              stdio, exposed as Streamable HTTP by mcp-proxy
 #   build123d  build123d-mcp in its own HTTP mode
-# kicad-cli, SKiDL and build123d are also on PATH for CI jobs that use the image
+# kicad-cli, SKiDL, build123d and fastroute are also on PATH for CI jobs that use the image
 # directly.
 #
 # Base pinned by digest, never by tag. KiCad 10.0.8 is the same version as the
@@ -57,16 +57,36 @@ RUN python3 -m venv --system-site-packages /opt/cad
 # the version, the SHA makes a moved tag fail the build instead of changing
 # what runs. `npm ci` checks package-lock.json integrity and runs the prepare
 # script, which compiles the TypeScript; the dev dependencies are dropped after.
+# patches/kicad-mcp-freerouting-cmd.patch adds FREEROUTING_CMD, so the autoroute
+# tool runs fastroute instead of `java -jar freerouting.jar`. Drop it when the
+# server has the same option upstream.
+COPY patches /tmp/patches
 ARG KICAD_MCP_VERSION=v2.8.2
 ARG KICAD_MCP_COMMIT=670d2a9c48e1588f2e07edaf656b5e301fc55a50
 RUN git clone --depth 1 --branch ${KICAD_MCP_VERSION} \
       https://github.com/mixelpixx/KiCAD-MCP-Server.git /opt/kicad-mcp \
  && cd /opt/kicad-mcp \
  && test "$(git rev-parse HEAD)" = "${KICAD_MCP_COMMIT}" \
+ && git apply /tmp/patches/kicad-mcp-freerouting-cmd.patch \
  && npm ci \
  && npm prune --omit=dev \
  && npm cache clean --force \
  && rm -rf .git
+
+# fastroute, a Rust port of Freerouting with the same command line, so the
+# image needs no Java. Same version as the skrap dev shell; the release
+# tarball is pinned by the SHA256 in the release's SHA256SUMS.txt.
+ARG FASTROUTE_VERSION=0.1.14
+ADD --checksum=sha256:079a109f76d84836e7d7a54519e75759dcab9baacc9c58b4224b027b852e49c6 \
+    https://github.com/parisxmas/fastroute/releases/download/v${FASTROUTE_VERSION}/fastroute-${FASTROUTE_VERSION}-linux-x64.tar.gz \
+    /tmp/fastroute.tar.gz
+RUN tar -xzf /tmp/fastroute.tar.gz -C /tmp \
+ && install -m 0755 /tmp/fastroute-${FASTROUTE_VERSION}-linux-x64/fastroute /usr/local/bin/fastroute \
+ && install -d /usr/share/doc/fastroute \
+ && install -m 0644 /tmp/fastroute-${FASTROUTE_VERSION}-linux-x64/LICENSE \
+      /tmp/fastroute-${FASTROUTE_VERSION}-linux-x64/NOTICE /usr/share/doc/fastroute/ \
+ && rm -rf /tmp/fastroute* /tmp/patches \
+ && fastroute --help | head -1 | grep -qx "fastroute ${FASTROUTE_VERSION}"
 
 # Every Python package is pinned and hash-checked: requirements.lock is compiled
 # from requirements.in, which also lists KiCAD-MCP-Server's Python dependencies
@@ -84,6 +104,7 @@ RUN python3 -m venv /opt/mcp-proxy \
 # The KiCad MCP server looks for its Python here before anything else, so it
 # runs inside the venv and sees both pcbnew and its own requirements.
 ENV KICAD_PYTHON=/opt/cad/bin/python
+ENV FREEROUTING_CMD=/usr/local/bin/fastroute
 
 # KiCad's stock library locations. SKiDL 2.2.1 has no KiCad 10 backend; its
 # KICAD9 one reads the version-10 symbol files through KICAD9_SYMBOL_DIR, and
