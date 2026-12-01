@@ -11,6 +11,17 @@ on:
       - cad-skidl/**
       - patches/**
       - .github/workflows/build.yml
+  # A pull request builds the image without pushing it, so a broken patch,
+  # checksum or binary fails before merge.
+  pull_request:
+    paths:
+      - Dockerfile
+      - requirements.lock
+      - mcp-proxy.lock
+      - cad-entrypoint
+      - cad-skidl/**
+      - patches/**
+      - .github/workflows/build.yml
   workflow_dispatch:
 
 permissions:
@@ -24,3 +35,4 @@ jobs:
     uses: ryanjdillon/workflows/.github/workflows/docker-build-push.yml@f2e073fcc391380aaed22c2df70890d3d1494faa
     with:
       image: ryanjdillon/cad-worker
+      push: ${{ github.event_name != 'pull_request' }}
