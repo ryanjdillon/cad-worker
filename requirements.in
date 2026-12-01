@@ -3,6 +3,8 @@
 build123d==0.11.1
 build123d-mcp[http]==0.3.90
 skidl==2.2.1
+# cad-skidl/server.py imports mcp.server.mcpserver (mcp 2.x).
+mcp==2.3.0
 # KiCAD-MCP-Server's Python side (its requirements.txt, lower bounds only).
 kicad-python>=0.5.0
 sexpdata>=1.0.2
