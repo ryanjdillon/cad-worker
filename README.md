@@ -23,7 +23,12 @@ Also on `PATH` for CI jobs: `kicad-cli`, `python` with `pcbnew`, `build123d`,
 - KiCAD-MCP-Server is cloned by tag and checked against the tag's commit SHA.
   `patches/kicad-mcp-freerouting-cmd.patch` adds a `FREEROUTING_CMD` option to
   its `autoroute` and `check_freerouting` tools. The image sets it to
-  `fastroute`, so the tools need no Java. Remove the patch when the server has
+  `fastroute`, so the tools need no Java. In that mode `autoroute` also passes
+  the board's minimum track width (from the project's design rules) as
+  `--router.min_trace_width_um`. Without it, a neck-down at a pin can go below
+  the board's minimum, and KiCad's DRC reports a `track_width` error. The
+  setting only limits neck-downs; it changes no other track (fastroute 0.1.14,
+  `fr-settings/src/settings.rs`). Remove the patch when the server has
   the option upstream. When you move the tag, apply the patch again and run the
   server's `tests/test_freerouting.py`.
 - [fastroute](https://github.com/parisxmas/fastroute) 0.1.14, a Rust port of

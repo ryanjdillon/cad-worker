@@ -1,5 +1,5 @@
 diff --git a/python/commands/freerouting.py b/python/commands/freerouting.py
-index 2248bda..bd90356 100644
+index 2248bda..ec6a21d 100644
 --- a/python/commands/freerouting.py
 +++ b/python/commands/freerouting.py
 @@ -13,6 +13,7 @@ import logging
@@ -30,12 +30,48 @@ index 2248bda..bd90356 100644
  # Java release a Freerouting 2.x JAR needs when it cannot be read from the JAR itself
  DEFAULT_REQUIRED_JAVA = 21
  
-@@ -321,6 +335,19 @@ def _build_freerouting_cmd(
+@@ -304,6 +318,15 @@ def _java_version_ok(java_exe: str, required: int = DEFAULT_REQUIRED_JAVA) -> bo
+     return False
+ 
+ 
++def _board_min_track_width_um(board: Any) -> Optional[float]:
++    """The board's minimum track width in um (exact: 6 mil is 152.4), or None if unset."""
++    try:
++        nm = int(board.GetDesignSettings().m_TrackMinWidth)
++    except Exception:
++        return None
++    return nm / 1000 if nm > 0 else None
++
++
+ def _build_freerouting_cmd(
+     jar_path: str,
+     dsn_path: str,
+@@ -311,16 +334,39 @@ def _build_freerouting_cmd(
+     passes: int,
+     use_docker: bool,
+     single_thread: bool = False,
++    min_track_width_um: Optional[float] = None,
+ ) -> List[str]:
+     """Build the command to run Freerouting.
+ 
+     ``single_thread`` forces ``-mt 1`` (single-threaded optimisation).
++
++    ``min_track_width_um`` is the board's minimum track width. With
++    FREEROUTING_CMD it is passed as ``--router.min_trace_width_um``. fastroute
++    then never necks a track down below it; without it, a neck-down at a pin
++    can go below the board's minimum, which KiCad's DRC reports as a
++    track_width error. The setting does not change tracks that are not
++    necked down.
+     Freerouting 2.x's multi-threaded optimiser is documented to produce
+     clearance violations in some cases (the runtime even prints a warning);
+     best-of-N callers should pass this so each attempt's score reflects a
      valid routed board, not an artefact of MT optimisation.
      """
      extra = ["-mt", "1"] if single_thread else []
 +    router = _router_command()
 +    if router:
++        if min_track_width_um:
++            extra = [*extra, f"--router.min_trace_width_um={min_track_width_um:g}"]
 +        return [
 +            *router,
 +            "-de",
@@ -50,7 +86,7 @@ index 2248bda..bd90356 100644
      required_java = _jar_required_java(jar_path)
      if use_docker:
          docker_exe = _find_docker()
-@@ -585,6 +612,14 @@ class FreeroutingCommands:
+@@ -585,6 +631,14 @@ class FreeroutingCommands:
  
          Returns dict with 'mode', 'use_docker', or 'error'.
          """
@@ -65,7 +101,7 @@ index 2248bda..bd90356 100644
          required = _jar_required_java(jar_path)
          java_exe = _find_java(required)
          if java_exe and _java_version_ok(java_exe, required):
-@@ -690,8 +725,8 @@ class FreeroutingCommands:
+@@ -690,8 +744,8 @@ class FreeroutingCommands:
          if not pass_schedule:
              pass_schedule = [passes]
  
@@ -76,16 +112,27 @@ index 2248bda..bd90356 100644
              return {
                  "success": False,
                  "message": "Freerouting JAR not found",
-@@ -821,7 +856,7 @@ class FreeroutingCommands:
+@@ -820,8 +874,10 @@ class FreeroutingCommands:
+         dsn_size = os.path.getsize(dsn_path)
          logger.info(f"DSN exported: {dsn_size} bytes")
  
++        min_track_width_um = _board_min_track_width_um(self.board)
++
          # Step 2: Run Freerouting (single or multiple attempts)
 -        mode_label = "docker" if use_docker else "direct"
 +        mode_label = "command" if _router_command() else "docker" if use_docker else "direct"
          total_start = time.time()
          attempt_results: List[Dict[str, Any]] = []
          best_score = -1
-@@ -1269,6 +1304,17 @@ class FreeroutingCommands:
+@@ -848,6 +904,7 @@ class FreeroutingCommands:
+                 attempt_passes,
+                 use_docker,
+                 single_thread=single_thread,
++                min_track_width_um=min_track_width_um,
+             )
+             logger.info(
+                 f"Freerouting attempt {idx + 1}/{attempts} "
+@@ -1269,6 +1326,17 @@ class FreeroutingCommands:
          """Check if Freerouting and Java/Docker are available."""
          jar_path = params.get("freeroutingJar", DEFAULT_FREEROUTING_JAR)
  
@@ -134,7 +181,7 @@ index f046971..65978fe 100644
        freeroutingJar: z.string().optional().describe("Path to freerouting.jar to check"),
      },
 diff --git a/tests/test_freerouting.py b/tests/test_freerouting.py
-index f994e0c..2c3649d 100644
+index f994e0c..116052a 100644
 --- a/tests/test_freerouting.py
 +++ b/tests/test_freerouting.py
 @@ -34,6 +34,12 @@ pcbnew_mock = sys.modules["pcbnew"]
@@ -150,7 +197,7 @@ index f994e0c..2c3649d 100644
  @pytest.fixture(autouse=True)
  def reset_pcbnew_mock() -> Any:
      """Reset pcbnew mock before each test."""
-@@ -614,3 +620,50 @@ class TestJarRequiredJava:
+@@ -614,3 +620,83 @@ class TestJarRequiredJava:
              result = cmds._resolve_execution_mode(jar)
          assert result["mode"] == "error"
          assert "Java 25+" in result["error"]
@@ -182,6 +229,39 @@ index f994e0c..2c3649d 100644
 +        monkeypatch.setenv("FREEROUTING_CMD", "fastroute")
 +        cmd = _build_freerouting_cmd("/no/jar", "a.dsn", "a.ses", 5, False, single_thread=True)
 +        assert cmd[-2:] == ["-mt", "1"]
++
++    def test_min_track_width_is_passed(self, monkeypatch: Any) -> None:
++        from commands.freerouting import _build_freerouting_cmd
++
++        monkeypatch.setenv("FREEROUTING_CMD", "fastroute")
++        cmd = _build_freerouting_cmd("/no/jar", "a.dsn", "a.ses", 5, False, min_track_width_um=200.0)
++        assert cmd[-1] == "--router.min_trace_width_um=200"
++        cmd = _build_freerouting_cmd("/no/jar", "a.dsn", "a.ses", 5, False, min_track_width_um=152.4)
++        assert cmd[-1] == "--router.min_trace_width_um=152.4"
++
++    @pytest.mark.parametrize(
++        "nm, expected", [(0, None), (999, 0.999), (150000, 150.0), (152400, 152.4)]
++    )
++    def test_board_min_track_width_um(self, nm: int, expected: Any) -> None:
++        from commands.freerouting import _board_min_track_width_um
++
++        board = MagicMock()
++        board.GetDesignSettings.return_value.m_TrackMinWidth = nm
++        assert _board_min_track_width_um(board) == expected
++
++    def test_board_min_track_width_um_unreadable(self) -> None:
++        from commands.freerouting import _board_min_track_width_um
++
++        board = MagicMock()
++        board.GetDesignSettings.side_effect = RuntimeError("no settings")
++        assert _board_min_track_width_um(board) is None
++
++    def test_min_track_width_not_passed_to_java(self, monkeypatch: Any) -> None:
++        from commands.freerouting import _build_freerouting_cmd
++
++        with patch("commands.freerouting._find_java", return_value="/usr/bin/java"):
++            cmd = _build_freerouting_cmd("/no/jar", "a.dsn", "a.ses", 5, False, min_track_width_um=200)
++        assert not any(a.startswith("--router.min_trace_width_um") for a in cmd)
 +
 +    def test_execution_mode_is_command(self, monkeypatch: Any) -> None:
 +        monkeypatch.setenv("FREEROUTING_CMD", "fastroute")
