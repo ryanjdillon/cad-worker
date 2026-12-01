@@ -1,0 +1,203 @@
+diff --git a/python/commands/freerouting.py b/python/commands/freerouting.py
+index 2248bda..bd90356 100644
+--- a/python/commands/freerouting.py
++++ b/python/commands/freerouting.py
+@@ -13,6 +13,7 @@ import logging
+ import math
+ import os
+ import re
++import shlex
+ import shutil
+ import subprocess
+ import tempfile
+@@ -32,6 +33,19 @@ DEFAULT_FREEROUTING_JAR = os.environ.get(
+     os.path.join(os.path.expanduser("~"), ".kicad-mcp", "freerouting.jar"),
+ )
+ 
++
++
++def _router_command() -> Optional[List[str]]:
++    """A Freerouting-compatible router to run in place of ``java -jar <jar>``.
++
++    Set ``FREEROUTING_CMD`` to a command that takes Freerouting's own arguments
++    (``-de``, ``-do``, ``-mp``, ``-mt``, ``--gui.enabled``, ``--router.*``), such
++    as a native port. Then no JAR, Java or Docker is needed.
++    """
++    cmd = os.environ.get("FREEROUTING_CMD", "").strip()
++    return shlex.split(cmd) if cmd else None
++
++
+ # Java release a Freerouting 2.x JAR needs when it cannot be read from the JAR itself
+ DEFAULT_REQUIRED_JAVA = 21
+ 
+@@ -321,6 +335,19 @@ def _build_freerouting_cmd(
+     valid routed board, not an artefact of MT optimisation.
+     """
+     extra = ["-mt", "1"] if single_thread else []
++    router = _router_command()
++    if router:
++        return [
++            *router,
++            "-de",
++            dsn_path,
++            "-do",
++            ses_path,
++            "--gui.enabled=false",
++            "-mp",
++            str(passes),
++            *extra,
++        ]
+     required_java = _jar_required_java(jar_path)
+     if use_docker:
+         docker_exe = _find_docker()
+@@ -585,6 +612,14 @@ class FreeroutingCommands:
+ 
+         Returns dict with 'mode', 'use_docker', or 'error'.
+         """
++        router = _router_command()
++        if router:
++            if shutil.which(router[0]):
++                return {"mode": "command", "use_docker": False}
++            return {
++                "mode": "error",
++                "error": f"FREEROUTING_CMD is set, but {router[0]} was not found.",
++            }
+         required = _jar_required_java(jar_path)
+         java_exe = _find_java(required)
+         if java_exe and _java_version_ok(java_exe, required):
+@@ -690,8 +725,8 @@ class FreeroutingCommands:
+         if not pass_schedule:
+             pass_schedule = [passes]
+ 
+-        # Validate Freerouting JAR
+-        if not os.path.isfile(jar_path):
++        # Validate Freerouting JAR (not used when FREEROUTING_CMD names a router)
++        if not _router_command() and not os.path.isfile(jar_path):
+             return {
+                 "success": False,
+                 "message": "Freerouting JAR not found",
+@@ -821,7 +856,7 @@ class FreeroutingCommands:
+         logger.info(f"DSN exported: {dsn_size} bytes")
+ 
+         # Step 2: Run Freerouting (single or multiple attempts)
+-        mode_label = "docker" if use_docker else "direct"
++        mode_label = "command" if _router_command() else "docker" if use_docker else "direct"
+         total_start = time.time()
+         attempt_results: List[Dict[str, Any]] = []
+         best_score = -1
+@@ -1269,6 +1304,17 @@ class FreeroutingCommands:
+         """Check if Freerouting and Java/Docker are available."""
+         jar_path = params.get("freeroutingJar", DEFAULT_FREEROUTING_JAR)
+ 
++        router = _router_command()
++        if router:
++            router_path = shutil.which(router[0])
++            return {
++                "success": True,
++                "message": "Freerouting dependency check",
++                "freerouting": {"command": router, "command_path": router_path},
++                "execution_mode": "command",
++                "ready": router_path is not None,
++            }
++
+         # Check local Java against the release the JAR was built for
+         required = _jar_required_java(jar_path)
+         java_exe = _find_java(required)
+diff --git a/src/tools/freerouting.ts b/src/tools/freerouting.ts
+index f046971..65978fe 100644
+--- a/src/tools/freerouting.ts
++++ b/src/tools/freerouting.ts
+@@ -19,14 +19,14 @@ export function registerFreeroutingTools(server: McpServer, callKicadScript: Fun
+   // unrouted count to zero.
+   server.tool(
+     "autoroute",
+-    "Run Freerouting autorouter on the current PCB. Exports to Specctra DSN, runs Freerouting CLI, and imports the routed SES result. Requires freerouting.jar and the Java version it was built for (21+; Freerouting 2.4.x needs 25), or Docker/Podman (see check_freerouting). Set `attempts` > 1 to run best-of-N: Freerouting is invoked multiple times with varied `--max-passes`, each result is scored by (nets_routed * 1000 + segments, +50000 bonus when every `targetNets` entry routed), and the winning SES is imported. Single-attempt behaviour is unchanged when `attempts` is omitted.",
++    "Run Freerouting autorouter on the current PCB. Exports to Specctra DSN, runs Freerouting CLI, and imports the routed SES result. Requires freerouting.jar and the Java version it was built for (21+; Freerouting 2.4.x needs 25), or Docker/Podman, unless FREEROUTING_CMD names a Freerouting-compatible router (see check_freerouting). Set `attempts` > 1 to run best-of-N: Freerouting is invoked multiple times with varied `--max-passes`, each result is scored by (nets_routed * 1000 + segments, +50000 bonus when every `targetNets` entry routed), and the winning SES is imported. Single-attempt behaviour is unchanged when `attempts` is omitted.",
+     {
+       boardPath: z.string().optional().describe("Path to .kicad_pcb file (default: current board)"),
+       freeroutingJar: z
+         .string()
+         .optional()
+         .describe(
+-          "Path to freerouting.jar (default: ~/.kicad-mcp/freerouting.jar or FREEROUTING_JAR env)",
++          "Path to freerouting.jar (default: ~/.kicad-mcp/freerouting.jar or FREEROUTING_JAR env). Not used when FREEROUTING_CMD is set.",
+         ),
+       maxPasses: z
+         .number()
+@@ -123,7 +123,7 @@ export function registerFreeroutingTools(server: McpServer, callKicadScript: Fun
+   // Check Freerouting dependencies
+   server.tool(
+     "check_freerouting",
+-    "Check if Java and Freerouting JAR are available on the system. Run this before autoroute to verify prerequisites.",
++    "Check if Freerouting can run: Java and the Freerouting JAR, Docker, or the router that FREEROUTING_CMD names. Run this before autoroute to verify prerequisites.",
+     {
+       freeroutingJar: z.string().optional().describe("Path to freerouting.jar to check"),
+     },
+diff --git a/tests/test_freerouting.py b/tests/test_freerouting.py
+index f994e0c..2c3649d 100644
+--- a/tests/test_freerouting.py
++++ b/tests/test_freerouting.py
+@@ -34,6 +34,12 @@ pcbnew_mock = sys.modules["pcbnew"]
+ # ---------------------------------------------------------------------------
+ 
+ 
++@pytest.fixture(autouse=True)
++def no_router_command(monkeypatch: Any) -> None:
++    """Test the java/docker paths unless a test sets FREEROUTING_CMD itself."""
++    monkeypatch.delenv("FREEROUTING_CMD", raising=False)
++
++
+ @pytest.fixture(autouse=True)
+ def reset_pcbnew_mock() -> Any:
+     """Reset pcbnew mock before each test."""
+@@ -614,3 +620,50 @@ class TestJarRequiredJava:
+             result = cmds._resolve_execution_mode(jar)
+         assert result["mode"] == "error"
+         assert "Java 25+" in result["error"]
++
++
++class TestRouterCommand:
++    """FREEROUTING_CMD runs a Freerouting-compatible router instead of java -jar."""
++
++    def test_cmd_replaces_java(self, monkeypatch: Any) -> None:
++        from commands.freerouting import _build_freerouting_cmd
++
++        monkeypatch.setenv("FREEROUTING_CMD", "fastroute --multi-start=2")
++        cmd = _build_freerouting_cmd("/no/jar", "/w/b.dsn", "/w/b.ses", 20, use_docker=False)
++        assert cmd == [
++            "fastroute",
++            "--multi-start=2",
++            "-de",
++            "/w/b.dsn",
++            "-do",
++            "/w/b.ses",
++            "--gui.enabled=false",
++            "-mp",
++            "20",
++        ]
++
++    def test_single_thread_passes_mt(self, monkeypatch: Any) -> None:
++        from commands.freerouting import _build_freerouting_cmd
++
++        monkeypatch.setenv("FREEROUTING_CMD", "fastroute")
++        cmd = _build_freerouting_cmd("/no/jar", "a.dsn", "a.ses", 5, False, single_thread=True)
++        assert cmd[-2:] == ["-mt", "1"]
++
++    def test_execution_mode_is_command(self, monkeypatch: Any) -> None:
++        monkeypatch.setenv("FREEROUTING_CMD", "fastroute")
++        with patch("commands.freerouting.shutil.which", return_value="/usr/bin/fastroute"):
++            mode = FreeroutingCommands()._resolve_execution_mode("/no/jar")
++        assert mode == {"mode": "command", "use_docker": False}
++
++    def test_missing_command_is_an_error(self, monkeypatch: Any) -> None:
++        monkeypatch.setenv("FREEROUTING_CMD", "fastroute")
++        with patch("commands.freerouting.shutil.which", return_value=None):
++            mode = FreeroutingCommands()._resolve_execution_mode("/no/jar")
++        assert mode["mode"] == "error"
++
++    def test_check_reports_command(self, monkeypatch: Any) -> None:
++        monkeypatch.setenv("FREEROUTING_CMD", "fastroute")
++        with patch("commands.freerouting.shutil.which", return_value="/usr/bin/fastroute"):
++            result = FreeroutingCommands().check_freerouting({})
++        assert result["ready"] is True
++        assert result["execution_mode"] == "command"
