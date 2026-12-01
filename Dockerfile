@@ -7,11 +7,13 @@
 # kicad-cli, SKiDL and build123d are also on PATH for CI jobs that use the image
 # directly.
 #
-# Base pinned by digest, never by tag: KiCad 10.0.4 matches the kicad package in
-# the nixpkgs laconchita's desktop runs, so a board saved in the GUI and one
-# written by an agent are the same file format. Bump both together.
+# Base pinned by digest, never by tag. KiCad 10.0.8 is the same version as the
+# laconchita desktop. The desktop and this image must be at least as new as the
+# newest product repo, because an older KiCad cannot open a file from a newer
+# one (nix-config docs/cad/README.md, "Versions"). Update this image and the
+# desktop together.
 # The -full variant carries the 3D models (STEP export, renders, enclosure fit).
-FROM kicad/kicad:10.0.4-full@sha256:fd4b9a49145872bbb1397d0eee4e10f50e69fbf25b1506d996216d120ff681e1
+FROM kicad/kicad:10.0.8-full@sha256:4ae56a2c3202334383ab70ad698c649d7a9e2b7ba207088b2a38eca40a2b4e84
 
 USER root
 
