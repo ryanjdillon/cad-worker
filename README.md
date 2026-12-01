@@ -42,7 +42,8 @@ Also on `PATH` for CI jobs: `kicad-cli`, `python` with `pcbnew`, `build123d` and
   KiCad's global library tables there (and the 9.0 link SKiDL needs).
 - Project files live under `/srv/cad/<product>`, a hostPath shared with the
   laconchita desktop.
-- The image has no sudo, no setuid/setgid binaries and no file capabilities. The
+- The image gives no sudo rights (sudo is not setuid and no user is in the
+  sudo group), and it has no setuid/setgid binaries and no file capabilities. The
   Deployment must still set `allowPrivilegeEscalation: false`,
   `readOnlyRootFilesystem: true` and drop all capabilities: the servers execute
   agent-written code.
