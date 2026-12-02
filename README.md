@@ -13,6 +13,11 @@ Deployment picks one by its args.
 Also on `PATH` for CI jobs: `kicad-cli`, `python` with `pcbnew`, `build123d`,
 `skidl` and `fastroute`.
 
+`tools/` holds a second image, `ghcr.io/ryanjdillon/cad-tools`, built with
+Nix: one MCP server with tools for OpenSCAD, ngspice, OrcaSlicer and an LCSC
+part lookup. `tools/README.md` describes it. It does not change this
+image.
+
 ## Versions
 
 - KiCad 10.0.8 (`kicad/kicad:10.0.8-full`, pinned by digest, 3D models included).

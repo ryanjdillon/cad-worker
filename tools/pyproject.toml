@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cad-tools"
+version = "0.1.0"
+description = "MCP server for the OpenSCAD, ngspice and OrcaSlicer CLIs and jlcparts part lookup"
+requires-python = ">=3.14"
+# The versions are those of the nixpkgs commit in flake.lock. The Nix build
+# checks them (pythonRuntimeDepsCheck), so a lock bump that moves mcp fails
+# until this line moves too.
+dependencies = ["mcp==2.3.0"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+cad-tools = "cad_tools.server:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "I"]
