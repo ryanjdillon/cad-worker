@@ -1,0 +1,87 @@
+name: cad-tools
+
+# Build the cad-tools image (tools/) with Nix and test it. Nix is the build
+# tool here: the image is the nixpkgs build of each program, from the same
+# commit as skrap's dev shell. A pull request builds and tests the image
+# without pushing it. A push to main also pushes it to GHCR.
+#
+# Third-party actions are pinned by commit SHA: a tag is mutable. The SHAs
+# are the same as in ryanjdillon/workflows (nix-check.yml).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - tools/**
+      - .github/workflows/cad-tools.yml
+  pull_request:
+    paths:
+      - tools/**
+      - .github/workflows/cad-tools.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    # A GitHub-hosted runner, because the integration test needs Docker.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    defaults:
+      run:
+        working-directory: tools
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+
+      - name: Lint
+        run: nix develop -c just lint
+
+      # The build of the server runs the unit tests.
+      - name: Unit tests
+        run: nix develop -c just test
+
+      - name: Build the image
+        run: nix develop -c just image
+
+      - name: Integration test
+        run: nix develop -c just integration
+
+      - name: Server log
+        if: always()
+        run: cat build/server.log || true
+
+      # Values reach the shell through env, not ${{ }} interpolation, so a
+      # crafted input cannot inject commands.
+      - name: Push
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          IMAGE: ghcr.io/ryanjdillon/cad-tools
+        run: |
+          set -euo pipefail
+          echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          # The same tags as the cad-worker image: latest, the date and the
+          # full commit SHA.
+          for tag in latest "$(date -u +%F)" "sha-$GITHUB_SHA"; do
+            docker tag cad-tools:dev "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+          done
+          digest="$(docker image inspect "$IMAGE:latest" --format '{{index .RepoDigests 0}}')"
+          {
+            echo "### Image"
+            echo
+            echo '```'
+            echo "$digest"
+            echo '```'
+            echo
+            echo "Pin the digest above; tags move."
+          } >>"$GITHUB_STEP_SUMMARY"
