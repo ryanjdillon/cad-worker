@@ -1,0 +1,44 @@
+# Checks for cad-tools. CI runs these recipes. Run them from this directory
+# in the dev shell: `nix develop -c just <recipe>`.
+
+image := "cad-tools:dev"
+
+# Check the Python format and lint.
+lint:
+    ruff format --check src tests
+    ruff check src tests
+
+# Build the server. The build runs the unit tests.
+test:
+    nix build .#cad-tools -L --no-link
+
+# Build the image and load it into Docker as cad-tools:dev.
+image:
+    nix build .#image -L -o build/stream-image
+    ./build/stream-image | docker load
+
+# Call every tool of the image over HTTP, with the limits of the Deployment:
+# uid 1012, a read-only root, /tmp as tmpfs, no capabilities and no network.
+# The client runs in the server's network namespace with the image's own
+# Python, because the server has no network that the host can reach.
+integration:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p build/jlcparts
+    rm -f build/jlcparts/cache.sqlite3
+    python3 tests/jlcparts_fixture.py build/jlcparts/cache.sqlite3
+    chmod a+rx build/jlcparts
+    chmod a+r build/jlcparts/cache.sqlite3
+    python="$(nix eval --raw .#python.interpreter)"
+    limits=(-u 1012:1012 --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges)
+    docker rm -f cad-tools-it >/dev/null 2>&1 || true
+    trap 'docker logs cad-tools-it >build/server.log 2>&1 || true; docker rm -f cad-tools-it >/dev/null 2>&1 || true' EXIT
+    docker run -d --name cad-tools-it "${limits[@]}" --network none \
+      -v "$PWD/build/jlcparts:/data/jlcparts:ro" {{image}} >/dev/null
+    for _ in $(seq 60); do
+      docker logs cad-tools-it 2>&1 | grep -q "Uvicorn running" && break
+      sleep 1
+    done
+    docker run --rm "${limits[@]}" --network container:cad-tools-it \
+      -v "$PWD/tests:/tests:ro" --entrypoint "$python" {{image}} \
+      -I /tests/integration.py http://127.0.0.1:9000/mcp
