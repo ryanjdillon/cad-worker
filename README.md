@@ -15,8 +15,8 @@ Also on `PATH` for CI jobs: `kicad-cli`, `python` with `pcbnew`, `build123d`,
 
 `tools/` holds a second image, `ghcr.io/ryanjdillon/cad-tools`, built with
 Nix: one MCP server with tools for OpenSCAD, ngspice, OrcaSlicer and an LCSC
-part lookup. `tools/README.md` describes it. It does not change this
-image.
+part lookup. `tools/README.md` describes it. It has its own CI workflow,
+`.github/workflows/cad-tools.yml`, and does not change this image.
 
 ## Versions
 

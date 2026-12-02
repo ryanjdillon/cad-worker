@@ -194,8 +194,8 @@ has the steps for the desktop.
 
 ## Checks
 
-The checks are `just` recipes. Run them in the dev shell, from this
-directory:
+The checks are `just` recipes; CI (`.github/workflows/cad-tools.yml`) runs
+them. Run them in the dev shell, from this directory:
 
 ```sh
 nix develop -c just lint          # ruff format and ruff check
@@ -210,3 +210,8 @@ client (`tests/integration.py`) renders a 20 mm cube, simulates an RC
 low-pass and checks f_c = 1591.55 Hz, checks a refused netlist, slices a
 20 mm cube, and looks up a part in a small database in the jlcparts layout
 (`tests/jlcparts_fixture.py`).
+
+CI builds the image on each pull request and does not push it. On `main` it
+pushes `ghcr.io/ryanjdillon/cad-tools` with the tags `latest`, the date and
+`sha-<commit>`. The image label `org.opencontainers.image.revision` is the
+commit.
