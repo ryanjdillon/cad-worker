@@ -100,10 +100,21 @@
         printf 'root:x:0:\ncad:x:1012:\n' >$out/etc/group
       '';
 
+      # The command at a fixed path, for the entrypoint and the Deployment's
+      # exec probes: the store path changes with each build. Only this link
+      # goes into /bin; the image has no /bin/sh.
+      bin = pkgs.runCommand "cad-tools-bin" { } ''
+        mkdir -p $out/bin
+        ln -s ${lib.getExe cad-tools} $out/bin/cad-tools
+      '';
+
       image = pkgs.dockerTools.streamLayeredImage {
         name = "cad-tools";
         tag = "dev";
-        contents = [ etc ];
+        contents = [
+          etc
+          bin
+        ];
         # /tmp for a run without a tmpfs; with a read-only root the
         # Deployment mounts a writable volume there.
         extraCommands = ''
@@ -112,7 +123,7 @@
         '';
         config = {
           User = "1012:1012";
-          Entrypoint = [ (lib.getExe cad-tools) ];
+          Entrypoint = [ "/bin/cad-tools" ];
           ExposedPorts."9000/tcp" = { };
           Env = [
             "HOME=/tmp/home"

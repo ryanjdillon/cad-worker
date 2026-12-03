@@ -13,7 +13,8 @@ tests/jlcparts_fixture.py writes (JLCPARTS_DB). The checks:
   f_c = 1 / (2 pi R C) = 1591.55 Hz, within 1e-4 (relative).
 - simulate_spice: each netlist shape in BYPASSES is refused. Its payload
   `print 40+2` would print 4.200000e+01; that text must not come back.
-- The image has no /bin/sh: ngspice's `shell` and backquotes need it, so
+- The image has no /bin/sh, and /bin has only cad-tools (the entrypoint
+  and the probes). ngspice's `shell` and backquotes need /bin/sh, so
   this is a second layer under the refusals (only when run in the image).
 - slice: a 20 mm cube from OpenSCAD source gives a print time above zero,
   a layer count and a first-layer bed temperature.
@@ -208,7 +209,8 @@ def main(url, ngspice=None, in_image=False):
         print(f"simulate_spice refused: {name}{note}")
     if in_image:
         check(not os.path.exists("/bin/sh"), "the image has /bin/sh")
-        print("image: no /bin/sh")
+        check(os.listdir("/bin") == ["cad-tools"], f"/bin has {os.listdir('/bin')}")
+        print("image: no /bin/sh; /bin has only cad-tools")
 
     sliced = client.call("slice", openscad_source="cube(20);")
     data = structured(sliced)
