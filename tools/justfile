@@ -30,6 +30,7 @@ integration:
     chmod a+rx build/jlcparts
     chmod a+r build/jlcparts/cache.sqlite3
     python="$(nix eval --raw .#python.interpreter)"
+    ngspice="$(nix eval --raw .#ngspice)/bin/ngspice"
     limits=(-u 1012:1012 --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges)
     docker rm -f cad-tools-it >/dev/null 2>&1 || true
     trap 'docker logs cad-tools-it >build/server.log 2>&1 || true; docker rm -f cad-tools-it >/dev/null 2>&1 || true' EXIT
@@ -41,4 +42,4 @@ integration:
     done
     docker run --rm "${limits[@]}" --network container:cad-tools-it \
       -v "$PWD/tests:/tests:ro" --entrypoint "$python" {{image}} \
-      -I /tests/integration.py http://127.0.0.1:9000/mcp
+      -I /tests/integration.py http://127.0.0.1:9000/mcp "$ngspice" --in-image

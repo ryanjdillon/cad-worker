@@ -53,7 +53,10 @@
         dependencies = [ python.pkgs.mcp ];
         # The unit tests run in the build, so `nix build` fails on a failed
         # test. They need none of the CAD programs.
-        nativeCheckInputs = [ python.pkgs.pytestCheckHook ];
+        nativeCheckInputs = [
+          python.pkgs.pytestCheckHook
+          pkgs.util-linux
+        ];
         makeWrapperArgs = [
           "--set-default"
           "CAD_TOOLS_OPENSCAD"
@@ -67,6 +70,11 @@
           "--set-default"
           "CAD_TOOLS_ORCA_PROFILES"
           "${orca}/share/OrcaSlicer/profiles"
+          # util-linux prlimit sets RLIMIT_FSIZE and RLIMIT_CPU for each
+          # program (src/cad_tools/process.py).
+          "--set-default"
+          "CAD_TOOLS_PRLIMIT"
+          "${pkgs.util-linux.bin}/bin/prlimit"
           "--set-default"
           "CAD_TOOLS_NIXPKGS"
           nixpkgsInfo
@@ -123,9 +131,10 @@
       packages.${system} = {
         inherit cad-tools image;
         default = cad-tools;
-        # The server's Python. It is in the image, and the integration test
-        # runs its client with it (justfile, `integration`).
-        inherit python;
+        # The server's Python and ngspice. They are in the image, and the
+        # integration test runs its client and its direct ngspice runs with
+        # them (justfile, `integration`).
+        inherit python ngspice;
       };
 
       checks.${system}.cad-tools = cad-tools;

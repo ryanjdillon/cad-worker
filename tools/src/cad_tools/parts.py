@@ -18,9 +18,14 @@ are from jlcparts commit 7ef2c97e359d6d192ab2c7ae1fa3f3c3e5de2bd7
 
 In both, `lcsc` is the LCSC number without its "C" (partLib.py, lcscToDb),
 and `price` is "qFrom-qTo:unitPrice,..." (sourceDb.py, _priceRangesToCsv).
+jlcparts' web page shows these prices in USD (web/src/componentTable.js,
+"{pricePoint.price} USD"; web/src/jlc.js).
 
 The database is opened read-only and immutable for each call: the server
 never writes it, and a new file from the mirror job is read by the next call.
+`immutable=1` tells SQLite that the file does not change while it is open,
+so the mirror job must replace the file by rename (os.replace), never write
+into it.
 """
 
 import os
@@ -34,6 +39,7 @@ DEFAULT_DB = "/data/jlcparts/cache.sqlite3"
 SOURCE_DB_FORMAT = "source-db-v2"
 MAX_LIMIT = 100
 MAX_QUERY_S = 20
+MAX_WORDS = 8
 LCSC = re.compile(r"^C?(\d{1,12})$", re.IGNORECASE)
 
 V2_SELECT = """
@@ -85,7 +91,7 @@ def parse_price(text: str) -> list[dict]:
                 {
                     "from": int(low),
                     "to": int(high) if high else None,
-                    "price": float(price),
+                    "usd": float(price),
                 }
             )
         except ValueError:
@@ -99,6 +105,13 @@ def _like(text: str) -> str:
     return f"%{escaped}%"
 
 
+def _time_limit(conn: sqlite3.Connection, seconds: float) -> None:
+    """Stop a query that runs longer than seconds; SQLite calls the handler
+    every 10000 steps, and the query then fails with "interrupted"."""
+    deadline = time.monotonic() + seconds
+    conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 10_000)
+
+
 def _connect(path: Path) -> sqlite3.Connection:
     if not path.is_file():
         raise DatabaseMissing(
@@ -107,9 +120,6 @@ def _connect(path: Path) -> sqlite3.Connection:
         )
     conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
     conn.row_factory = sqlite3.Row
-    deadline = time.monotonic() + MAX_QUERY_S
-    # Stops a query that scans for too long; SQLite calls this every N steps.
-    conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 10_000)
     return conn
 
 
@@ -121,22 +131,40 @@ def _format(conn: sqlite3.Connection) -> str:
     return SOURCE_DB_FORMAT if row and row[0] == SOURCE_DB_FORMAT else "legacy"
 
 
+# The newest fetch time of each database file: a full scan, so it is kept
+# for each (path, inode, size, modification time).
+_newest: dict[tuple, str | None] = {}
+
+
 def database_info(conn: sqlite3.Connection, path: Path, fmt: str) -> dict:
     """The format and age of the database: the newest fetch time and the
-    file's modification time, both in UTC."""
-    newest = None
-    if fmt == SOURCE_DB_FORMAT:
-        value = conn.execute("SELECT MAX(fetched_at) FROM jlc_components").fetchone()[0]
-    else:
-        value = conn.execute("SELECT MAX(last_update) FROM components").fetchone()[0]
-    if value:
-        newest = datetime.fromtimestamp(int(value), UTC).isoformat()
-    mtime = datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat()
+    file's modification time, both in UTC. The newest fetch time is None
+    when its scan takes more than MAX_QUERY_S."""
+    stat = path.stat()
+    key = (str(path), stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    if key not in _newest:
+        table, column = (
+            ("jlc_components", "fetched_at")
+            if fmt == SOURCE_DB_FORMAT
+            else ("components", "last_update")
+        )
+        _time_limit(conn, MAX_QUERY_S)
+        try:
+            value = conn.execute(f"SELECT MAX({column}) FROM {table}").fetchone()[0]
+            _newest[key] = (
+                datetime.fromtimestamp(int(value), UTC).isoformat() if value else None
+            )
+        except sqlite3.OperationalError:
+            return _info(path, fmt, None, stat.st_mtime)
+    return _info(path, fmt, _newest[key], stat.st_mtime)
+
+
+def _info(path: Path, fmt: str, newest: str | None, mtime: float) -> dict:
     return {
         "path": str(path),
         "format": fmt,
         "newest_fetch_utc": newest,
-        "file_mtime_utc": mtime,
+        "file_mtime_utc": datetime.fromtimestamp(mtime, UTC).isoformat(),
     }
 
 
@@ -152,7 +180,8 @@ def _part(row: sqlite3.Row) -> dict:
         "stock": row["stock"],
         "library": "basic" if row["basic"] else "extended",
         "preferred": bool(row["preferred"]),
-        "unit_price": prices[0]["price"] if prices else None,
+        # The price break with the lowest quantity.
+        "unit_price_usd": prices[0]["usd"] if prices else None,
         "price_breaks": prices,
         "datasheet": row["datasheet"],
     }
@@ -172,6 +201,9 @@ def lookup(
     package and manufacturer. Basic parts come first, then by stock."""
     if not (query and query.strip()) and not lcsc:
         raise ValueError("give query or lcsc")
+    words = (query or "").split()
+    if len(words) > MAX_WORDS:
+        raise ValueError(f"query has {len(words)} words; the limit is {MAX_WORDS}")
     limit = max(1, min(int(limit), MAX_LIMIT))
     number = parse_lcsc(lcsc) if lcsc else None
     path = path or database_path()
@@ -185,7 +217,7 @@ def lookup(
         if number is not None:
             sql += f" AND {prefix}lcsc = ?"
             args.append(number)
-        for word in (query or "").split()[:8]:
+        for word in words:
             sql += f" AND {V2_TEXT if v2 else LEGACY_TEXT} LIKE ? ESCAPE '\\'"
             args.append(_like(word))
         if category:
@@ -200,6 +232,7 @@ def lookup(
             sql += f" AND {prefix}stock > 0"
         sql += f" ORDER BY basic DESC, preferred DESC, {prefix}stock DESC LIMIT ?"
         args.append(limit)
+        _time_limit(conn, MAX_QUERY_S)
         try:
             rows = conn.execute(sql, args).fetchall()
         except sqlite3.OperationalError as error:

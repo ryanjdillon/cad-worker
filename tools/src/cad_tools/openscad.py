@@ -16,12 +16,21 @@ import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from cad_tools.process import Run, run
+from cad_tools.process import Run, read_capped, run
 
-OPENSCAD = os.environ.get("CAD_TOOLS_OPENSCAD", "openscad")
+
+def program() -> str:
+    """The openscad executable; CAD_TOOLS_OPENSCAD names it (the image sets it)."""
+    return os.environ.get("CAD_TOOLS_OPENSCAD", "openscad")
+
+
 MAX_SOURCE_BYTES = 1_000_000
 MAX_PNG_BYTES = 5_000_000
 MAX_STL_BYTES = 5_000_000
+# OpenSCAD writes an ASCII STL, about five times the size of the binary one.
+# A larger file is not read.
+MAX_ASCII_STL_BYTES = 64_000_000
+MAX_SUMMARY_BYTES = 1_000_000
 MIN_IMAGE_SIDE, MAX_IMAGE_SIDE = 16, 2048
 NUMBER = r"[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?"
 
@@ -34,6 +43,9 @@ class Render:
     summary: dict = field(default_factory=dict)
     png: bytes | None = None
     stl: bytes | None = None
+    # The sizes of the files that OpenSCAD wrote, also when too large to read.
+    png_file_bytes: int = 0
+    stl_file_bytes: int = 0
 
 
 def parse_imgsize(imgsize: str | list[int] | tuple[int, int]) -> tuple[int, int]:
@@ -83,7 +95,7 @@ def command(
     png_size: tuple[int, int] | None, camera: str | None, stl: bool
 ) -> list[str]:
     """The OpenSCAD command line for the outputs; the source is part.scad."""
-    cmd = [OPENSCAD]
+    cmd = [program()]
     # With no -o, OpenSCAD opens its GUI. A call with neither output still
     # gets the geometry, from an STL that it does not return.
     if stl or not png_size:
@@ -112,17 +124,22 @@ def render(
     """Run OpenSCAD on source in the directory work."""
     (work / "part.scad").write_bytes(check_source(source))
     result = Render(run(command(png_size, camera, stl), work, timeout_s))
-    summary = work / "summary.json"
-    if summary.is_file():
+    summary = read_capped(work / "summary.json", MAX_SUMMARY_BYTES)
+    if summary:
         try:
-            result.summary = json.loads(summary.read_text())
+            result.summary = json.loads(summary)
         except ValueError:
             result.summary = {}
-    if result.run.exit_code == 0:
-        if png_size and (work / "part.png").is_file():
-            result.png = (work / "part.png").read_bytes()
-        if stl and (work / "part.stl").is_file():
-            result.stl = binary_stl((work / "part.stl").read_bytes())
+    if result.run.exit_code != 0:
+        return result
+    png_path, stl_path = work / "part.png", work / "part.stl"
+    if png_size and png_path.is_file():
+        result.png_file_bytes = png_path.stat().st_size
+        result.png = read_capped(png_path, MAX_PNG_BYTES)
+    if stl and stl_path.is_file():
+        result.stl_file_bytes = stl_path.stat().st_size
+        data = read_capped(stl_path, MAX_ASCII_STL_BYTES)
+        result.stl = binary_stl(data) if data is not None else None
     return result
 
 

@@ -71,27 +71,42 @@ def test_bad_bed_type_is_refused(root):
 
 
 def test_stats_from_gcode():
+    # The blocks as OrcaSlicer 2.4.2 wrote them for a 20 mm cube.
     gcode = "\n".join(
         [
             "; HEADER_BLOCK_START",
+            "; total layer number: 100",
             "; max_z_height: 20.00",
-            "M190 S100",
-            "; estimated printing time (normal mode) = 1h 2m 3s",
-            "; filament used [mm] = 1234.5",
+            "; HEADER_BLOCK_END",
+            "M190 S105",
+            "M140 S100 ; set bed temperature",
+            "; filament used [mm] = 1232.72",
             "; filament used [cm3] = 2.97",
-            "; filament used [g] = 3.11",
+            "; filament used [g] = 3.08",
             "; total layers count = 100",
+            "; estimated printing time (normal mode) = 1h 2m 3s",
+            "; CONFIG_BLOCK_START",
+            "; cool_plate_temp_initial_layer = 0",
+            "; curr_bed_type = High Temp Plate",
+            "; hot_plate_temp_initial_layer = 110,100",
             '; printer_settings_id = "M"',
+            "; CONFIG_BLOCK_END",
         ]
     )
     stats = slicer.stats(gcode, {"sliced_plates": [{"warning_message": "w"}]})
     assert stats["print_time_s"] == 3723
-    assert stats["filament_g"] == 3.11
+    assert stats["filament_g"] == 3.08
     assert stats["layers"] == 100
     assert stats["max_z_mm"] == 20.0
-    assert stats["bed_temp_first_layer_c"] == 100
+    # From the config block for the bed type, not from M190/M140.
+    assert stats["bed_temp_first_layer_c"] == 110
     assert stats["printer"] == "M"
     assert stats["warnings"] == ["w"]
+
+
+def test_layers_from_the_header_when_the_end_has_none():
+    stats = slicer.stats("; total layer number: 7\n", {})
+    assert stats["layers"] == 7 and stats["bed_temp_first_layer_c"] is None
 
 
 def test_unknown_filament_lists_library_names(root):

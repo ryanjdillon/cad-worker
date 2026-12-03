@@ -154,7 +154,7 @@ PARTS = [
 ]
 
 
-def write_v2(path: Path) -> None:
+def write_v2(path: Path, fetched_at: int = FETCHED_AT) -> None:
     conn = sqlite3.connect(path)
     conn.executescript(V2_SCHEMA)
     for lcsc, cat, sub, mfr, pkg, man, lib, pref, desc, stock, price, present in PARTS:
@@ -167,7 +167,7 @@ def write_v2(path: Path) -> None:
                        '{}', '', '{}')""",
             (
                 lcsc,
-                FETCHED_AT,
+                fetched_at,
                 present,
                 cat,
                 sub,

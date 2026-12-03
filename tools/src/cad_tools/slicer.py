@@ -24,27 +24,40 @@ from pathlib import Path
 
 from cad_tools.process import Run, run
 
-ORCA = os.environ.get("CAD_TOOLS_ORCA", "orca-slicer")
+
+def program() -> str:
+    """The orca-slicer executable; CAD_TOOLS_ORCA names it (the image sets it)."""
+    return os.environ.get("CAD_TOOLS_ORCA", "orca-slicer")
+
+
 DEFAULT_VENDOR = "Voron"
 DEFAULT_MACHINE = "Voron 2.4 350 0.4 nozzle"
 DEFAULT_PROCESS = "0.20mm Standard @Voron"
 DEFAULT_FILAMENT = "Generic ASA @System"
 DEFAULT_BED_TYPE = "High Temp Plate"
-# The bed types the CLI accepts: OrcaSlicer 2.4.2
-# src/libslic3r/PrintConfig.cpp, s_keys_map_BedType (skrap mech/orca.py).
-BED_TYPES = (
-    "Cool Plate",
-    "Engineering Plate",
-    "High Temp Plate",
-    "Textured PEI Plate",
-    "Supertack Plate",
-    "Textured Cool Plate",
-)
+# The bed types the CLI accepts and the filament key of each one's
+# first-layer bed temperature: OrcaSlicer 2.4.2 src/libslic3r/PrintConfig.cpp
+# (s_keys_map_BedType) and PrintConfig.hpp (get_bed_temp_1st_layer_key), as
+# in skrap's mech/orca.py. The G-code's config block has every key.
+BED_TEMP_KEYS = {
+    "Cool Plate": "cool_plate_temp_initial_layer",
+    "Engineering Plate": "eng_plate_temp_initial_layer",
+    "High Temp Plate": "hot_plate_temp_initial_layer",
+    "Textured PEI Plate": "textured_plate_temp_initial_layer",
+    "Supertack Plate": "supertack_plate_temp_initial_layer",
+    "Textured Cool Plate": "textured_cool_plate_temp_initial_layer",
+}
+BED_TYPES = tuple(BED_TEMP_KEYS)
 # Bundled filaments of a printer vendor can inherit from this library; the
 # GUI loads it first (OrcaSlicer 2.4.2 src/libslic3r/PresetBundle.cpp).
 FILAMENT_LIBRARY = "OrcaFilamentLibrary"
 MAX_STL_BYTES = 10_000_000
 MAX_GCODE_BYTES = 5_000_000
+# The statistics are in the G-code's header block and in the comment and
+# config blocks at its end. For a 20 mm cube, the part from the comment
+# block to the end was 20770 bytes.
+GCODE_HEAD_BYTES = 16 * 1024
+GCODE_END_BYTES = 256 * 1024
 
 
 def profiles_root() -> Path:
@@ -157,7 +170,7 @@ def slice_stl(stl: Path, settings: dict[str, dict], work: Path, timeout_s: int) 
         (work / f"{kind}.json").write_text(json.dumps(data))
     (work / "data").mkdir()
     cmd = [
-        ORCA,
+        program(),
         # An empty data directory, so the slice reads no user presets.
         "--datadir",
         "data",
@@ -183,7 +196,11 @@ def _seconds(text: str) -> int:
 
 
 def stats(gcode: str, result: dict) -> dict:
-    """Print time, filament use and layers from the G-code's comment block."""
+    """Print time, filament use, layers and the first-layer bed temperature
+    from the G-code's header, comment and config blocks.
+
+    gcode can be only the start and the end of the file (process.read_ends).
+    """
 
     def value(key):
         found = re.search(rf"^; {re.escape(key)} = (.+)$", gcode, re.MULTILINE)
@@ -192,25 +209,33 @@ def stats(gcode: str, result: dict) -> dict:
     def number(key, kind=float):
         text = value(key)
         try:
-            return kind(text) if text is not None else None
+            # A value per filament is comma-separated; take the first.
+            return kind(text.split(",")[0]) if text is not None else None
         except ValueError:
             return None
 
     time_text = value("estimated printing time (normal mode)")
     max_z = re.search(r"^; max_z_height: ([\d.]+)", gcode, re.MULTILINE)
-    bed = re.search(r"^M1[49]0 S(\d+)", gcode, re.MULTILINE)
+    bed_type = value("curr_bed_type")
+    bed_key = BED_TEMP_KEYS.get(bed_type or "")
+    layers = number("total layers count", int)
+    if layers is None:
+        header = re.search(r"^; total layer number: (\d+)", gcode, re.MULTILINE)
+        layers = int(header.group(1)) if header else None
     return {
         "printer": value("printer_settings_id"),
         "process": value("print_settings_id"),
         "filament": value("filament_settings_id"),
-        "bed_type": value("curr_bed_type"),
-        "bed_temp_first_layer_c": int(bed.group(1)) if bed else None,
+        "bed_type": bed_type,
+        # From the config block: the first M140/M190 in the G-code can come
+        # from the printer's start G-code and differ from the filament value.
+        "bed_temp_first_layer_c": number(bed_key, int) if bed_key else None,
         "print_time": time_text,
         "print_time_s": _seconds(time_text) if time_text else None,
         "filament_mm": number("filament used [mm]"),
         "filament_cm3": number("filament used [cm3]"),
         "filament_g": number("filament used [g]"),
-        "layers": number("total layers count", int),
+        "layers": layers,
         "max_z_mm": float(max_z.group(1)) if max_z else None,
         "warnings": [
             p.get("warning_message", "")
