@@ -1,5 +1,7 @@
 """lookup_part against small databases in both jlcparts layouts."""
 
+import os
+
 import pytest
 from jlcparts_fixture import write_legacy, write_v2
 
@@ -19,8 +21,8 @@ def test_lookup_by_lcsc(db):
     assert part["lcsc"] == "C1001"
     assert part["mfr_part"] == "TEST-C0603-100N"
     assert part["library"] == "basic"
-    assert part["unit_price"] == 0.0021
-    assert part["price_breaks"][1] == {"from": 100, "to": None, "price": 0.0015}
+    assert part["unit_price_usd"] == 0.0021
+    assert part["price_breaks"][1] == {"from": 100, "to": None, "usd": 0.0015}
     assert found["database"]["newest_fetch_utc"] == "2026-11-30T00:00:00+00:00"
 
 
@@ -86,6 +88,24 @@ def test_parse_lcsc_refused(text):
 
 def test_parse_price_skips_bad_breaks():
     assert parse_price("1-9:0.5,bad,10-:0.4") == [
-        {"from": 1, "to": 9, "price": 0.5},
-        {"from": 10, "to": None, "price": 0.4},
+        {"from": 1, "to": 9, "usd": 0.5},
+        {"from": 10, "to": None, "usd": 0.4},
     ]
+
+
+def test_more_than_eight_words_are_refused(db):
+    with pytest.raises(ValueError, match="9 words"):
+        lookup(query="a b c d e f g h i", path=db)
+
+
+def test_database_age_is_read_again_for_a_new_file(tmp_path):
+    path = tmp_path / "cache.sqlite3"
+    write_v2(path)
+    first = lookup(lcsc="C1001", path=path)["database"]["newest_fetch_utc"]
+    # The mirror job replaces the file by rename: a new inode.
+    new = tmp_path / "new.sqlite3"
+    write_v2(new, fetched_at=1796083200)
+    os.replace(new, path)
+    second = lookup(lcsc="C1001", path=path)["database"]["newest_fetch_utc"]
+    assert first == "2026-11-30T00:00:00+00:00"
+    assert second == "2026-12-01T00:00:00+00:00"

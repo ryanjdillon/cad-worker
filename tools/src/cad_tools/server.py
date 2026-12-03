@@ -21,7 +21,15 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import CallToolResult, ImageContent, TextContent
 
 from cad_tools import openscad, parts, slicer, spice
-from cad_tools.process import clamp_timeout, run, scratch_dir
+from cad_tools.process import (
+    Busy,
+    Deadline,
+    clamp_timeout,
+    read_capped,
+    read_ends,
+    run,
+    scratch_dir,
+)
 
 # Inputs come inline, and an STL in base64 is a third larger than the file.
 MAX_REQUEST_BYTES = 16 * 1024 * 1024
@@ -50,7 +58,7 @@ def _result(
 
 
 def input_errors(fn):
-    """Return a ValueError as an error result with its message.
+    """Return a ValueError or Busy as an error result with its message.
 
     The SDK hides the message of any exception other than its own ToolError
     from the client (mcp 2.3.0, mcp/server/mcpserver/tools/base.py, Tool.run).
@@ -62,7 +70,7 @@ def input_errors(fn):
     def wrapper(*args, **kwargs):
         try:
             return fn(*args, **kwargs)
-        except ValueError as error:
+        except (ValueError, Busy) as error:
             return _result({"error": str(error)}, error=True)
 
     return wrapper
@@ -115,12 +123,12 @@ def render_openscad(
         return _result(data, error=True)
     images = []
     if png:
-        if out.png is None:
-            data["png"] = "OpenSCAD wrote no PNG"
-        elif len(out.png) > openscad.MAX_PNG_BYTES:
+        if out.png is None and out.png_file_bytes:
             data["png"] = (
-                f"{len(out.png)} bytes, over the {openscad.MAX_PNG_BYTES} limit"
+                f"{out.png_file_bytes} bytes, over the {openscad.MAX_PNG_BYTES} limit"
             )
+        elif out.png is None:
+            data["png"] = "OpenSCAD wrote no PNG"
         else:
             data["png"] = f"{size[0]}x{size[1]}, {len(out.png)} bytes"
             images.append(
@@ -131,7 +139,12 @@ def render_openscad(
                 )
             )
     if stl:
-        if out.stl is None:
+        if out.stl is None and out.stl_file_bytes:
+            data["stl"] = {
+                "error": f"the ASCII STL has {out.stl_file_bytes} bytes; over the"
+                f" {openscad.MAX_ASCII_STL_BYTES}-byte limit"
+            }
+        elif out.stl is None:
             data["stl"] = {"error": "OpenSCAD wrote no STL (a 2D part has none)"}
         else:
             data["stl"] = {
@@ -176,7 +189,7 @@ def simulate_spice(netlist: str, timeout_s: int = 60) -> CallToolResult:
         return _result({"refused": str(error)}, error=True)
     with scratch_dir() as work:
         out = spice.simulate(netlist, work, clamp_timeout(timeout_s, 60))
-    data = {"values": spice.values(out.stdout), **_run_fields(out)}
+    data = {"values": spice.values(out.stdout_full), **_run_fields(out)}
     return _result(data, error=out.exit_code != 0)
 
 
@@ -208,7 +221,8 @@ def slice_part(
         bed_type: Cool Plate, Engineering Plate, High Temp Plate, Textured
             PEI Plate, Supertack Plate or Textured Cool Plate.
         return_gcode: also return the G-code text (only up to 5 MB).
-        timeout_s: seconds before each run is stopped (at most 600).
+        timeout_s: seconds for the whole call, OpenSCAD and OrcaSlicer
+            together (at most 600).
 
     Returns the estimated print time, the filament use in mm, cm3 and g, the
     layer count, the height, the first-layer bed temperature and the slicer
@@ -217,32 +231,37 @@ def slice_part(
     if bool(stl_base64) == bool(openscad_source):
         raise ValueError("give exactly one of stl_base64 or openscad_source")
     settings = slicer.profiles(vendor, printer, process, filament, bed_type)
-    timeout = clamp_timeout(timeout_s, 300)
+    deadline = Deadline(clamp_timeout(timeout_s, 300))
     with scratch_dir() as work:
         if stl_base64:
-            if len(stl_base64) > slicer.MAX_STL_BYTES * 4 // 3 + 4:
+            # Base64 from a client can have line breaks.
+            text = "".join(stl_base64.split())
+            if len(text) > slicer.MAX_STL_BYTES * 4 // 3 + 4:
                 raise ValueError(f"the STL is over {slicer.MAX_STL_BYTES} bytes")
             try:
-                stl = base64.b64decode(stl_base64, validate=True)
+                stl = base64.b64decode(text, validate=True)
             except binascii.Error as error:
                 raise ValueError(f"stl_base64 is not base64: {error}") from None
             (work / "part.stl").write_bytes(openscad.binary_stl(stl))
         else:
-            out = openscad.render(openscad_source, work, timeout, stl=True)
+            out = openscad.render(openscad_source, work, deadline.left(), stl=True)
             if out.run.exit_code != 0 or out.stl is None:
                 fields = _run_fields(out.run)
                 fields.pop("stdout")
                 return _result({"step": "openscad", **fields}, error=True)
             (work / "part.stl").write_bytes(out.stl)
-        run_result = slicer.slice_stl(work / "part.stl", settings, work, timeout)
+        run_result = slicer.slice_stl(
+            work / "part.stl", settings, work, deadline.left()
+        )
         gcode_path, result_path = (
             work / "out" / "plate_1.gcode",
             work / "out" / "result.json",
         )
         result = {}
-        if result_path.is_file():
+        raw = read_capped(result_path, 1_000_000)
+        if raw:
             try:
-                result = json.loads(result_path.read_text())
+                result = json.loads(raw)
             except ValueError:
                 pass
         if run_result.exit_code != 0 or not gcode_path.is_file():
@@ -251,15 +270,14 @@ def slice_part(
             # The reason is often only in OrcaSlicer's debug log.
             log = work / "00000.log"
             if log.is_file():
-                fields["debug_log_tail"] = log.read_bytes()[-4000:].decode(
-                    "utf-8", "replace"
-                )
+                fields["debug_log_tail"] = read_ends(log, 0, 4000)
             return _result({"step": "orca-slicer", **fields}, error=True)
-        gcode = gcode_path.read_bytes()
-        data = slicer.stats(gcode.decode("utf-8", "replace"), result)
-        data["gcode_bytes"] = len(gcode)
+        ends = read_ends(gcode_path, slicer.GCODE_HEAD_BYTES, slicer.GCODE_END_BYTES)
+        data = slicer.stats(ends, result)
+        data["gcode_bytes"] = gcode_path.stat().st_size
         if return_gcode:
-            if len(gcode) <= slicer.MAX_GCODE_BYTES:
+            gcode = read_capped(gcode_path, slicer.MAX_GCODE_BYTES)
+            if gcode is not None:
                 data["gcode"] = gcode.decode("utf-8", "replace")
             else:
                 data["gcode_note"] = (
@@ -310,7 +328,9 @@ def _version_line(cmd: list[str], marker: str = "") -> str:
     """The first output line of cmd that has marker in it."""
     with scratch_dir() as work:
         # OrcaSlicer writes a log into its working directory, also for --help.
-        out = run(cmd, work, 60)
+        # No job slot: a version check is short, and it must answer also
+        # when the server is busy.
+        out = run(cmd, work, 60, queue=False)
     for line in (out.stdout + out.stderr).splitlines():
         if line.strip() and marker in line:
             return line.strip("* ").strip()
@@ -328,9 +348,9 @@ def versions() -> CallToolResult:
     db = parts.database_path()
     return _result(
         {
-            "openscad": _version_line([openscad.OPENSCAD, "--version"]),
-            "ngspice": _version_line([spice.NGSPICE, "--version"], "ngspice-"),
-            "orca_slicer": _version_line([slicer.ORCA, "--help"]),
+            "openscad": _version_line([openscad.program(), "--version"]),
+            "ngspice": _version_line([spice.program(), "--version"], "ngspice-"),
+            "orca_slicer": _version_line([slicer.program(), "--help"]),
             "nixpkgs": json.loads(os.environ.get("CAD_TOOLS_NIXPKGS", "{}")),
             "jlcparts_db": {"path": str(db), "present": db.is_file()},
         }
