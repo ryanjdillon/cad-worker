@@ -43,3 +43,15 @@ integration:
     docker run --rm "${limits[@]}" --network container:cad-tools-it \
       -v "$PWD/tests:/tests:ro" --entrypoint "$python" {{image}} \
       -I /tests/integration.py http://127.0.0.1:9000/mcp "$ngspice" --in-image
+    # The Deployment's probes, by their fixed path: they pass with the
+    # server up, and fail in a container with no server.
+    probe=(docker run --rm "${limits[@]}" --entrypoint /bin/cad-tools)
+    for mode in ready live; do
+      "${probe[@]}" --network container:cad-tools-it {{image}} probe "$mode"
+      echo "probe $mode, server up: passed"
+      if "${probe[@]}" --network none {{image}} probe "$mode" --timeout 2; then
+        echo "probe $mode, server down: passed, but must fail" >&2
+        exit 1
+      fi
+      echo "probe $mode, server down: failed, as it must"
+    done

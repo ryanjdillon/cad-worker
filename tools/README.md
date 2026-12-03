@@ -264,6 +264,37 @@ has the steps for the desktop.
   Mesa, WebKitGTK and OpenCascade, all run-time dependencies of the nixpkgs
   programs.
 
+## Deployment
+
+The image has no `PATH` and no shell. Its only program at a fixed path is
+`/bin/cad-tools`, a link to the server's command; the entrypoint uses it.
+Use it for the exec probes, because a store path changes with each build:
+
+```yaml
+readinessProbe:
+  exec:
+    command: ["/bin/cad-tools", "probe", "ready"]
+livenessProbe:
+  exec:
+    command: ["/bin/cad-tools", "probe", "live"]
+```
+
+- `probe ready` connects to 127.0.0.1:9000 over TCP.
+- `probe live` sends an MCP `initialize` and then `tools/list` to
+  `http://127.0.0.1:9000/mcp`, reads the answer as JSON or as server-sent
+  events, and requires the five tools.
+- Each exits with 0 when it passes and 1 when it fails, with the reason on
+  stderr. `--port` (default `CAD_TOOLS_PORT` or 9000) and `--timeout`
+  (default 5 s) change them.
+- The probes use only the Python standard library, not the MCP SDK. Each
+  took about 0.25 s with `docker exec` (2026-12-03).
+- When `CAD_TOOLS_ALLOWED_HOSTS` is set, include `127.0.0.1:*`: the live
+  probe sends that Host value.
+- `src/cad_tools/cli.py` chooses between the server and a probe;
+  `src/cad_tools/probe.py` has the probes. `tests/test_probe.py` tests them
+  against a JSON server, an SSE server and no server, and `just integration`
+  runs both against the image, with the server up and with no server.
+
 ## Checks
 
 The checks are `just` recipes; CI (`.github/workflows/cad-tools.yml`) runs
@@ -280,9 +311,12 @@ nix develop -c just integration   # call every tool of cad-tools:dev
 `--read-only`, `--tmpfs /tmp`, `--network none` and no capabilities. Its
 client (`tests/integration.py`) renders a 20 mm cube, simulates an RC
 low-pass and checks f_c = 1591.55 Hz, sends each refused netlist shape,
-checks that the image has no `/bin/sh`, slices a 20 mm cube and checks the
-print time, layers and bed temperature, and looks up a part in a small
-database in the jlcparts layout (`tests/jlcparts_fixture.py`).
+checks that the image has no `/bin/sh` and that `/bin` has only
+`cad-tools`, slices a 20 mm cube and checks the print time, layers and bed
+temperature, and looks up a part in a small database in the jlcparts layout
+(`tests/jlcparts_fixture.py`). Then the recipe runs both probes by their
+fixed path, with the server up (they must pass) and in a container with no
+server (they must fail).
 
 CI has two jobs. `test` runs the four recipes on each pull request and push,
 with read access only. `push` runs only on `main`, after `test`; it builds

@@ -16,7 +16,7 @@ dependencies = ["mcp==2.3.0"]
 test = ["pytest"]
 
 [project.scripts]
-cad-tools = "cad_tools.server:main"
+cad-tools = "cad_tools.cli:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
