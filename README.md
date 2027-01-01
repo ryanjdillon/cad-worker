@@ -9,9 +9,10 @@ Deployment picks one by its args.
 | KiCad 10 ([KiCAD-MCP-Server](https://github.com/mixelpixx/KiCAD-MCP-Server), SWIG backend) | `mcp-proxy --host 0.0.0.0 --port 9000 --stateless --pass-environment --cwd /srv/cad node /opt/kicad-mcp/dist/index.js` | stdio, served as Streamable HTTP at `/mcp` |
 | cad-skidl (`cad-skidl/server.py`): one tool, `run_skidl`, runs a SKiDL script under `/srv/cad/<product>` | `--named-server skidl 'python /opt/cad-skidl/server.py'` on the kicad server's mcp-proxy | stdio, served as Streamable HTTP at `/servers/skidl/mcp` |
 | [build123d-mcp](https://github.com/pzfreo/build123d-mcp) | `build123d-mcp --transport http --host 0.0.0.0 --port 9000` | Streamable HTTP at `/mcp` |
+| [Sculta](https://github.com/wrong-nebula/sculta) (`sculta-mcp`, 4 tools: `eval`, `inspect`, `tx`, `export`) | `mcp-proxy --host 0.0.0.0 --port 9000 --stateless --cwd <dir> -- /usr/local/bin/sculta-mcp --root <dir>` (the `--` stops mcp-proxy from reading `--root` as its own option) | stdio, served as Streamable HTTP at `/mcp` |
 
 Also on `PATH` for CI jobs: `kicad-cli`, `python` with `pcbnew`, `build123d`,
-`skidl` and `fastroute`.
+`skidl`, `fastroute` and `sculta`.
 
 `tools/` holds a second image, `ghcr.io/ryanjdillon/cad-tools`, built with
 Nix: one MCP server with tools for OpenSCAD, ngspice, OrcaSlicer and an LCSC
@@ -40,6 +41,12 @@ part lookup. `tools/README.md` describes it. It has its own CI workflow,
   Freerouting with the same command line. The release tarball is pinned by the
   SHA256 in the release's `SHA256SUMS.txt`. Keep the same version as the skrap
   dev shell.
+- [Sculta](https://github.com/wrong-nebula/sculta) 0.6.0 (MIT): `sculta` and
+  `sculta-mcp` from the static musl release tarball, pinned by the SHA256 in
+  the release's `sculta-linux-x86_64-musl.sha256`. Always start `sculta-mcp`
+  with `--root`: it limits the files that `eval`, `export` and `load()` write
+  or read to that directory. Do not run the upstream README's agent setup
+  script; this image is the install.
 - Every Python package is pinned with hashes: edit `requirements.in` or
   `mcp-proxy.in`, then recompile the locks with the image's own Python:
 

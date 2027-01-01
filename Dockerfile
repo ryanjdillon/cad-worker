@@ -6,6 +6,7 @@
 #   build123d  build123d-mcp in its own HTTP mode
 #   skidl      cad-skidl (this repo), stdio, served by the kicad pod's
 #              mcp-proxy as a named server at /servers/skidl/mcp
+#   sculta     sculta-mcp, stdio, exposed as Streamable HTTP by mcp-proxy
 # kicad-cli, SKiDL, build123d and fastroute are also on PATH for CI jobs that use the image
 # directly.
 #
@@ -90,6 +91,26 @@ RUN tar -xzf /tmp/fastroute.tar.gz -C /tmp \
       /tmp/fastroute-${FASTROUTE_VERSION}-linux-x64/NOTICE /usr/share/doc/fastroute/ \
  && rm -rf /tmp/fastroute* /tmp/patches \
  && fastroute --help | head -1 | grep -qx "fastroute ${FASTROUTE_VERSION}"
+
+# Sculta, a text-scripted CAD engine for agents (MIT), beside build123d: the
+# `sculta` CLI and `sculta-mcp`, a stdio MCP server that mcp-proxy serves. The
+# static musl release tarball is pinned by the SHA256 in the release's
+# sculta-linux-x86_64-musl.sha256. sculta-mcp's --root limits every file it
+# writes or loads to one directory; the Deployment always sets it.
+ARG SCULTA_VERSION=0.6.0
+ADD --checksum=sha256:60230f20dfc6f1474a45084d6529aa972d3f99ad74d78e13446e5ce0f9fa7345 \
+    https://github.com/wrong-nebula/sculta/releases/download/v${SCULTA_VERSION}/sculta-linux-x86_64-musl.tar.gz \
+    /tmp/sculta.tar.gz
+ADD --checksum=sha256:975e156b77c19283c36cc6ba576e31269ee5d3dcb79c3a8a2eb3aec6d9512675 \
+    https://raw.githubusercontent.com/wrong-nebula/sculta/v${SCULTA_VERSION}/LICENSE \
+    /tmp/sculta-LICENSE
+RUN mkdir /tmp/sculta \
+ && tar -xzf /tmp/sculta.tar.gz -C /tmp/sculta \
+ && install -m 0755 /tmp/sculta/sculta /tmp/sculta/sculta-mcp /usr/local/bin/ \
+ && install -d /usr/share/doc/sculta \
+ && install -m 0644 /tmp/sculta-LICENSE /usr/share/doc/sculta/LICENSE \
+ && rm -rf /tmp/sculta /tmp/sculta.tar.gz /tmp/sculta-LICENSE \
+ && sculta --version | grep -qx "sculta ${SCULTA_VERSION}"
 
 # Every Python package is pinned and hash-checked: requirements.lock is compiled
 # from requirements.in, which also lists KiCAD-MCP-Server's Python dependencies
